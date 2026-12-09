@@ -175,6 +175,132 @@ Install with:
 ninja -C builddir install
 ```
 
+Using CMake on macOS arm64
+-------------------------
+
+The native CMake build currently targets macOS arm64 only. It requires CMake
+3.20 or newer and Clang with a macOS SDK from Xcode or Command Line Tools.
+It builds both static and shared libraries directly from the sources, with
+ARM64 NEON assembly enabled in both Release and Debug builds. NASM is not needed.
+The original `h264enc` and `h264dec` console tools are built by default and
+installed into `bin/`; disable them with `-DOPENH264_BUILD_CONSOLE=OFF`.
+The existing Make and Meson builds are unchanged.
+
+From the source directory, use a separate build directory:
+
+``` shell
+cmake -S . -B ../cmake-arm64 \
+  -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_INSTALL_PREFIX="$PWD/../cmake-arm64/install"
+cmake --build ../cmake-arm64 --parallel 4
+ctest --test-dir ../cmake-arm64 --output-on-failure
+cmake --install ../cmake-arm64
+```
+
+Installation includes `libopenh264.a`, `libopenh264.2.7.0.dylib` with ABI-8 and
+unversioned symlinks, public headers, CMake package exports, and pkg-config
+metadata. The shared library uses an `@rpath` install name. No installed
+libraries outside the chosen prefix are modified.
+
+To generate an Xcode project instead, use a different build directory. This
+requires a working full Xcode installation, not just Command Line Tools:
+
+``` shell
+cmake -S . -B ../cmake-arm64-xcode -G Xcode \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_INSTALL_PREFIX="$PWD/../cmake-arm64-xcode/install"
+cmake --build ../cmake-arm64-xcode --config Debug --parallel 4
+ctest --test-dir ../cmake-arm64-xcode -C Debug --output-on-failure
+cmake --install ../cmake-arm64-xcode --config Debug
+```
+
+The generated project is `../cmake-arm64-xcode/OpenH264.xcodeproj`. Xcode build
+outputs are in the build directory's `Debug/` or `Release/` subdirectory;
+installed libraries are in the chosen prefix's `lib/` directory. For Release,
+use `--config Release` for building/installing and `-C Release` for testing.
+Install Debug and Release into separate prefixes if both must be retained,
+because their installed library names are identical.
+
+The two CTest smoke tests exercise encoding and decoding through the static and
+shared libraries without downloading test dependencies. A console round-trip
+test also checks the original tools against a sample YUV file. For a library-only
+build, set `-DBUILD_TESTING=OFF`, `-DOPENH264_BUILD_CONSOLE=OFF`, and
+`-DOPENH264_BUILD_UNIT_TESTS=OFF`. The GMP plugin, iOS, and universal binaries
+are not part of this CMake build.
+
+### Original console tools and GoogleTest unit tests
+
+The original console entry points are used without modification. For example,
+from the source directory after an Xcode Debug build:
+
+``` shell
+../cmake-arm64-xcode/Debug/h264enc \
+  -org res/CiscoVT2people_160x96_6fps.yuv \
+  -bf ../cmake-arm64-xcode/sample.264 \
+  -sw 160 -sh 96 -numl 1 -dw 0 160 -dh 0 96 \
+  -frin 6 -frout 0 6 -numtl 1 -frms 4 -rc -1 -threadIdc 1
+../cmake-arm64-xcode/Debug/h264dec \
+  ../cmake-arm64-xcode/sample.264 ../cmake-arm64-xcode/sample.yuv
+```
+
+`OPENH264_BUILD_UNIT_TESTS` is an explicit opt-in (default `OFF`), so ordinary
+library/console builds do not need GoogleTest. Enabling it requires
+`BUILD_TESTING=ON` and adds `codec_unittest`, containing the upstream API, common,
+decoder, encoder, and processing tests. Its source lists follow the repository's
+`test/*/targets.mk` files and use the original entry point; the smoke tests are
+not a replacement for this suite.
+
+Use the upstream bootstrap target to obtain its pinned GoogleTest v1.15.2:
+
+``` shell
+make gtest-bootstrap
+cmake -S . -B ../cmake-arm64-xcode -G Xcode \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 \
+  -DCMAKE_INSTALL_PREFIX="$PWD/../cmake-arm64-xcode/install" \
+  -DBUILD_TESTING=ON -DOPENH264_BUILD_UNIT_TESTS=ON
+cmake --build ../cmake-arm64-xcode --config Debug --parallel 4
+../cmake-arm64-xcode/Debug/codec_unittest --gtest_list_tests
+../cmake-arm64-xcode/Debug/codec_unittest --gtest_filter=EncoderInitTest.JustInit --seed=1
+ctest --test-dir ../cmake-arm64-xcode -C Debug -L unit --output-on-failure
+```
+
+CMake uses the local `gtest` checkout when present, otherwise an
+installed GoogleTest package (1.15.2 or newer, selectable with `GTest_DIR`).
+Configuration never downloads dependencies implicitly; missing GoogleTest is
+reported as an error when unit tests are enabled. GoogleTest itself and
+`codec_unittest` are not installed with the library.
+
+Select the `h264enc`, `h264dec`, or `codec_unittest` scheme in Xcode and use
+Run/Debug. Their generated schemes use the source directory as the working
+directory, so relative `res/` and `testbin/` paths resolve correctly. Set console
+arguments in **Edit Scheme > Run > Arguments**. For a single unit test, use
+`--gtest_filter=SuiteName.TestName`; `--seed=1` fixes the upstream test RNG seed.
+These are GoogleTest console tests, not XCTest bundles. CTest discovers the
+individual cases with the `openh264.` prefix and the `unit` label, retaining
+parameter indices for stable names. Cases marked `DISABLED_` in the original
+tests remain disabled.
+
+Downstream CMake projects can set `CMAKE_PREFIX_PATH` to the installation prefix
+and use either exported target:
+
+``` cmake
+find_package(OpenH264 CONFIG REQUIRED)
+target_link_libraries(my_app PRIVATE OpenH264::shared)
+# Use OpenH264::static to link the static library instead.
+```
+
+For pkg-config consumers such as FFmpeg:
+
+``` shell
+export PKG_CONFIG_PATH="$PWD/../cmake-arm64/install/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+pkg-config --cflags --libs openh264
+pkg-config --static --libs openh264
+```
+
+`pkg-config --static` includes the dependencies needed for static linking; it
+does not itself force a linker to select the static library over a shared one.
+
 Using the Source
 ----------------
 - `codec` - encoder, decoder, console (test app), build (makefile, vcproj)
